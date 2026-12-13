@@ -81,6 +81,8 @@ export interface SystemConfigResponse {
   configVersion: string;
   maskToken: string;
   items: SystemConfigItem[];
+  llmYamlActive?: boolean;
+  llmModelProviders?: string[];
   updatedAt?: string;
 }
 
@@ -92,6 +94,9 @@ export interface SetupStatusCheck {
   status: 'configured' | 'inherited' | 'optional' | 'needs_action';
   message: string;
   nextStep?: string | null;
+  titleEn?: string | null;
+  messageEn?: string | null;
+  nextStepEn?: string | null;
 }
 
 export interface SetupStatusResponse {
@@ -163,7 +168,7 @@ export interface TestGenerationBackendResponse {
 }
 
 export interface AgentBackendStatusResponse {
-  backend: 'litellm' | 'codex_app_server' | string;
+  backend: string;
   available: boolean;
   experimental: boolean;
   version?: string | null;
@@ -238,6 +243,7 @@ export interface SchedulerRunNowResponse {
 export interface TestLLMChannelRequest {
   name: string;
   protocol: string;
+  apiSurface?: LLMApiSurface;
   baseUrl?: string;
   apiKey?: string;
   models: string[];
@@ -246,6 +252,8 @@ export interface TestLLMChannelRequest {
   capabilityChecks?: LLMCapabilityCheck[];
   useSavedSecret?: boolean;
 }
+
+export type LLMApiSurface = 'chat_completions' | 'responses';
 
 export type LLMCapabilityCheck = 'json' | 'tools' | 'vision' | 'stream';
 
@@ -268,6 +276,7 @@ export interface TestLLMChannelResponse {
   retryable?: boolean | null;
   details?: Record<string, unknown>;
   resolvedProtocol?: string | null;
+  resolvedApiSurface?: LLMApiSurface | null;
   resolvedModel?: string | null;
   latencyMs?: number | null;
   capabilityResults?: Partial<Record<LLMCapabilityCheck, LLMCapabilityCheckResult>>;

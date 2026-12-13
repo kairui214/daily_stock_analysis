@@ -1,6 +1,6 @@
 # 多策略投资建议契约：Baseline 语义、Phase 1 收敛、Phase 2/3/4 边界
 
-本页是 Issue #1964「多策略投资建议」的专题文档，用于记录 2 个及以上策略/技能（skill）观点在系统内的**语义收敛边界**：有效证据集合、无效观点隔离、阵营分组、共识度、跨消费面一致性。Baseline 负责契约边界和现状盘点；Phase 1 只在 Baseline 契约内完成有效证据集合分拣、`strategy_synthesis` 确定性合成、DecisionAgent prompt 收敛、四条 renderer 一致性以及 E2E 反例覆盖；Phase 1.5 在 Phase 1 契约上新增受控协同推理 v0（mediator_v0），只记录冲突议题、策略回应、softened 修正和置信度折减原因；Phase 1.6 新增可注入 LLM mediator v1（llm_mediator_v1），只允许 schema 合法的结构化修订，并在缺失、异常或越界时回退 v0；Phase 1.7 新增可注入 strategy self-review v2（self_review_v2），只允许冲突参与策略按固定 schema 自审，并在任一参与方越界时整轮回退 baseline；Phase 1.8 新增修订投影 v3（revision_projection），只预览采纳 softened 修订后的综合信号、置信度和冲突状态，不覆盖权威 `final_signal`；Phase 1.9 新增可配置多轮协同推理 v4（multi_round_v4），按 `max_rounds` 继续结构化修订并保留 `round_history`，任一轮越界时回到上一轮已验证结果；Phase 2 只在 Phase 1/1.5/1.6/1.7/1.8/1.9 契约下新增 2–4 策略并发调度与阶段调度；Phase 3 只在 Phase 2 之上补前端多语言完整展示；Phase 4 只在同一 `CONTRACT_VERSION = "1.0"` 内补权重回测反馈闭环。Baseline 的所有约束对后续 Phase 均永久生效，Phase N 不得静默降级 Baseline 中已经写死的边界。
+本页是 Issue #1964「多策略投资建议」的专题文档，用于记录 2 个及以上策略/技能（skill）观点在系统内的**语义收敛边界**：有效证据集合、无效观点隔离、阵营分组、共识度、跨消费面一致性。Baseline 负责契约边界和现状盘点；Phase 1 只在 Baseline 契约内完成有效证据集合分拣、`strategy_synthesis` 确定性合成、DecisionAgent prompt 收敛、四条 renderer 一致性以及 E2E 反例覆盖；Phase 1.5 在 Phase 1 契约上新增受控协同推理 v0（mediator_v0），只记录冲突议题、策略回应、softened 修正和置信度折减原因；Phase 1.6 新增可注入 LLM mediator v1（llm_mediator_v1），只允许 schema 合法的结构化修订，并在缺失、异常或越界时回退 v0；Phase 1.7 新增可注入 strategy self-review v2（self_review_v2），只允许冲突参与策略按固定 schema 自审，并在任一参与方越界时整轮回退 baseline；Phase 1.8 新增修订投影 v3（revision_projection），只预览采纳 softened 修订后的综合信号、置信度和冲突状态，不覆盖权威 `final_signal`；Phase 1.9 新增可配置多轮协同推理 v4（multi_round_v4），按 `max_rounds` 继续结构化修订并保留 `round_history`，任一轮越界时回到上一轮已验证结果；Phase 2 只在 Phase 1/1.5/1.6/1.7/1.8/1.9 契约下新增 2–4 策略并发调度与阶段调度；Phase 3 在 Phase 2 之上补前端多语言展示（首个轻量增量「共识摘要条」已随 Issue #2071 落地，完整展示仍不做）；Phase 4 只在同一 `CONTRACT_VERSION = "1.0"` 内补真实 Skill Outcome 权重反馈闭环。Baseline 的所有约束对后续 Phase 均永久生效，Phase N 不得静默降级 Baseline 中已经写死的边界。
 
 ## Skill opinion 样本边界（Issue #1904 P2 PR1）
 
@@ -9,6 +9,26 @@
 分析历史成功保存后，Pipeline 以 best-effort 方式写入 `skill_opinion_samples` sidecar。父历史存在性检查与样本插入必须位于同一个 SQLite 原子写事务中，历史删除复用相同的写事务与 locked retry；无论插入或删除谁先执行，均不得留下孤儿样本。幂等键为 `(analysis_history_id, skill_id, sample_schema_version)`；重复执行不得覆盖首次保存的不可变样本。写入失败只记录低敏错误类型，不得使报告、历史记录或 DecisionSignal 主流程失败。
 
 当前 `sample_schema_version=skill-opinion-sample-v1`。`skill_version` 与 `horizon` 仅保留为空值兼容位：现有 Skill 定义和 SkillAgent 输出没有可信的版本与周期契约，因此本阶段不得从 LLM `raw_data` 猜测或伪造。PR1 不创建 outcome、不提供 skill 表现统计、不实现 `get_skill_summary()`，也不改变 `AgentMemory` / `SkillAggregator` 权重。
+
+## Skill Opinion Outcome 边界（Issue #1904 P2）
+
+`skill_opinion_outcomes` 表示一条不可变 `skill_opinion_sample` 在一个 `horizon`、一个 `engine_version` 下的独立后验结果，唯一键为 `(skill_opinion_sample_id, horizon, engine_version)`。初始 horizon 仅允许 `1d`、`3d`、`5d`、`10d`；每次运行的 `limit` 限制待处理的 `sample × horizon` outcome key 数量，不是 sample 数量。显式空 horizons、空白 skill/stock 筛选和越界 limit 必须 fail closed，不得退化为全量运行。
+
+每条 outcome 只使用 sample 自己的 canonical `signal`，不得读取最终 Agent decision、`skill_consensus` 或其他 skill 的 signal。`strong_buy` / `buy` 按 bullish 评价，`strong_sell` / `sell` 按 bearish 评价；方向收益严格大于零才是 `hit`，零收益是 `miss`。`hold` 在价格窗口完整后保存为 `observational`，不产生方向正确性。
+
+历史分析日期来自 `enhanced_context.date`，缺失时才回退到历史记录创建日期。Backtest 与 Outcome 共享股票身份解析、受支持的旧市场快照重建和权威起始 session 判定：优先使用市场一致且合法的 `market_phase_summary.effective_daily_bar_date`；缺少该字段时，只有 phase 与交易日历能够证明起点才进行推导，否则 fail closed，不允许选择任意更早的本地日线。Outcome 只接受通过判定的 `expected_start_date`。Backtest 为兼容既有历史，可在非 session `effective_daily_bar_date` 对应的精确本地 bar 已存在时，通过显式 `backtest_start_date` 只读回放；该 fallback 不属于权威 Outcome 样本，不触发无效日期 refill，也不进入 Skill Outcome 统计或权重校准。共享窗口 resolver 在指定起点中优先完整窗口，且起始与 forward bars 必须来自同一 stored code shape，不得跨候选拼接。
+
+对 Outcome 而言，权威起始 session 已确定、但对应起始 bar 尚未写入，或未来本地日线不足时，保存为可重试 `pending`。候选 key 按上次尝试时间（缺失 outcome 时按 sample 创建时间）公平调度；每次重试会刷新 `pending.updated_at` 并将其移至队尾，避免持续新增的缺失 key 饿死旧重试，也避免重试反向阻塞新样本。损坏或晚于分析日期的 `effective_daily_bar_date`、股票市场与快照市场冲突，以及无法由可信 phase 与交易日历证明起点等永久无效元数据，保存为终态 `unable`，不得伪装成 `missing_start_bar` 持续重试。同一 engine version 下只有 `pending` 可更新，`evaluated`、`observational`、`unable` 均不可覆盖；规则变化必须提升 engine version。历史删除在同一写事务内按 outcome → sample → history 显式清理，不能依赖 SQLite 外键开关。
+
+Outcome 核心阶段（#2116）基于已合并的 #2073，只提供 Outcome evaluator、repository 和 service 核心，当时未包含表现统计、样本充足度、排名或权重调整。其后的只读统计阶段在下节单独定义；该阶段仍不新增管理员 API、Schema、OpenAPI 或主 Pipeline 自动触发，也不调整运行时权重。若后续需要运维入口，应以实际调用方和权限契约为依据独立审查。
+
+### Skill Opinion Outcome 表现统计
+
+Outcome 统计是只读数据面，按 `skill_id + horizon + engine_version` 独立分 bucket。任何 bucket 都不能借用同 skill 的其他 horizon、其他 skill、其他 engine version 或全局样本解锁指标。当前固定门槛为 `evaluated >= 30`；只有 individual skill opinion 自身 signal 产生的 `hit` / `miss` 计入 evaluated，`pending`、`observational` 和 `unable` 只保留计数，不计入样本充足度。
+
+样本不足时，bucket 的 `sample_status` 为 `observational`，计数继续返回，但 `hit_rate_pct`、`miss_rate_pct`、`avg_directional_return_pct` 和 `unable_rate_pct` 全部为 `null`，不得输出排名或推导权重。样本充足时，hit/miss rate 以 `hit + miss` 为分母，平均方向收益只使用 evaluated rows；unable rate 以终态记录 `evaluated + observational + unable` 为分母，临时 `pending` 不得稀释永久失败比例。
+
+只读统计阶段（PR #2119）本身不修改 `BacktestService.get_skill_summary()`、`AgentMemory` 或 `SkillAggregator`，也不新增 API、Pipeline 自动触发和 Web 展示；本页后文的 Phase 4 在该统计契约之上独立接入保守运行时权重。当前组合实现仍只读消费已经持久化的 Outcome，不负责自动触发 evaluator。
 
 ## 术语与边界
 
@@ -349,21 +369,86 @@ Phase 2 只在 Phase 1/1.5/1.6/1.7/1.8/1.9 契约下新增 2–4 策略并发调
 - Phase 2 不改变 renderer 展示逻辑；scheduler timeout/error/no-opinion 与 signal 校验失败统一进入 StrategyEngine 的 authoritative Diagnostics，`invalid_opinion_count` / `total_opinion_count` 覆盖这些失败 skill。
 - `ctx.meta["skill_scheduler"]` 仅作为运行时诊断，记录调度模式、并发数、单 skill timeout、调度数量、完成数量和 invalid 数量；不得参与综合评分。
 
-## Phase 3 前端多语言完整展示（本 PR 不做）
+## Phase 3 前端多语言展示
 
-Phase 3 只在 Phase 2 之上补前端（`apps/dsa-web/`、`apps/dsa-desktop/`）对 `strategy_synthesis` 的完整多语言展示：
+Phase 3 分两档推进：**轻量共识摘要条**（已落地，见下节）与**完整多语言展示**（仍不做）。
 
-- Web 报告详情页展示 `final_signal` / `consensus_level` / `supporting_skills` / `opposing_skills` / `conflicts` / `invalid_opinion_count`。
+### 轻量共识摘要条（已落地，Issue #2071）
+
+Web 报告详情页（`apps/dsa-web/`）在概览区下方渲染**一行极简摘要条**：多/空/中性观点分布计数 + 共识度 + 简要分歧提示。按 #2431 评审结论，内部结构（`weighted_score`、原始/调整 confidence、`deliberation`、`revision_projection`、逐策略明细、`final_signal`）**不进入**该展示。
+
+- **Report API 投影字段**：`ReportDetails.strategy_consensus`（Optional）。由 `src/report_language.py::project_consensus_summary` 从持久化 `dashboard.strategy_synthesis` 投影为 `{bull_count, bear_count, neutral_count, total_count, consensus_level, conflict_count, conflict_severity}`。这是 Report API 只读投影字段，**不是** `strategy_synthesis` payload 字段——Baseline payload schema 不变。
+- **valid 计数口径**：输入先过 `normalize_strategy_synthesis_payload` 统一净化；仅统计 `supporting_skills` / `opposing_skills` 中 `invalid_signal != True` 且 signal 可 canonical 化的 item，按 canonical signal score 归桶（>3 多、<3 空、=3 中性），满足 I-7（先 normalize 再评分）。
+- **降级条件**（投影层防御，不重算引擎结果）：
+  1. payload 缺失 / 空 / 零有效观点 → 投影返回 `None`（字段为 `null`，摘要条不渲染，默认部署零变化）；
+  2. 枚举值非字符串或不属于 canonical 集合 → `"unknown"`；
+  3. 过滤后有效计数与 `summary_params.opinion_count` 不一致（违反 §阵营分组「分组总数必须等于 opinion_count」）→ `consensus_level` / `conflict_severity` 置 `"unknown"`，直接观测到的计数保留——引擎聚合值描述的是另一个观点集合，禁止出现「total_count=1 + 共识度：高」类自相矛盾渲染（I-6 精神）；
+  4. 恰好 1 个有效观点而 payload 声称方向性共识（`high`/`medium`/`low`）→ 强制 `"insufficient"`（I-4）；
+  5. `conflict_count` 存在但不可解析（bool / 非有限 float / 非数字串 / list / dict）→ 计数渲染 `0` 且 severity 置 `"unknown"`，禁止「分歧 0 处（高）」式矛盾。
+- **三条入口行为**（REST + MCP 共用 `build_analysis_report_payload`）：
+  - 历史详情 `GET /api/v1/history/{id}`：details 基线行为不变（含 `raw_result`），字段随 details 附带；
+  - 任务状态 DB 回退 `GET /api/v1/analysis/status/{task_id}` 与共享 builder（sync / MCP `get_latest_report`）：当摘要条是 details 的**唯一**触发条件时，details 只含 `strategy_consensus` 一个字段，**不得**借机扩大返回 `raw_result` / `context_snapshot`（基线此处 details 为 `null`）；
+  - 无 synthesis 数据时所有入口行为与基线完全一致（details 不因摘要而新建；已有 details 中字段为 `null`）。
+- **信任边界**：`strategy_synthesis` 的唯一写者是 StrategyEngine（orchestrator 会剥离 LLM 写入的同名字段）；非 agent 路径的 dashboard prompt 模板不含该键。投影按持久化 payload 的结构有效性判定，不做 `AGENT_MODE` 运行时门控——历史记录的引擎产物在任意运行模式下都必须可读；残余风险仅为非 agent LLM 在自由键位幻觉出完整 item 结构的极端情况。
+
+### 完整多语言展示（仍不做）
+
+- Web 报告详情页展示 `final_signal` / `supporting_skills` / `opposing_skills` / `conflicts` / `invalid_opinion_count` 明细。
 - 桌面端复用 Web 展示逻辑。
 - 多语言 label 表复用 `src/report_language.py` 已有的 zh/en/ko 三语；前端只做投影，不重新定义。
-- Phase 3 不改变 Baseline 契约、不新增 payload 字段、不新增 API 端点。
+- 该档位仍不改变 Baseline 契约、不新增 payload 字段、不新增 API 端点。
 
-## Phase 4 权重回测反馈闭环（本 PR 不做）
+## Phase 4 Skill Outcome 权重反馈闭环
 
-Phase 4 在同一 `CONTRACT_VERSION = "1.0"` 内补权重回测反馈：
+Phase 4 在同一 `CONTRACT_VERSION = "1.0"` 内只使用真实、可归因的
+individual Skill Outcome 调整运行时相对权重。权重统计继续严格按
+`skill_id + horizon + engine_version` 分 bucket；每个 horizon 必须独立满足
+`evaluated >= 30`，不得跨 horizon、skill 或 engine version 拼接样本解锁权重。
 
-- `SkillAggregator._compute_weight()` 已有 `perf_weight` / `_backtest_factor()` 接线，Phase 4 只补自动权重更新的闭环。
-- Phase 4 不改变 Baseline canonical signal / valid 判定 / 共识门槛 / 阵营语义；权重变化只影响 `weighted_score` 与 `confidence`，不影响 `consensus_level` 判定路径。
+单个充足 bucket 使用对称 `Beta(15, 15)` 先验做命中率收缩：
+
+```text
+n = hit + miss
+posterior_hit_rate = (hit + 15) / (n + 30)
+direction_score = 2 * posterior_hit_rate - 1
+unable_rate = unable / (evaluated + observational + unable)
+bucket_score = clamp(direction_score - 0.25 * unable_rate, -1, 1)
+evidence_strength = n / (n + 30)
+```
+
+`pending` 不进入 unable rate 分母，`observational` / `unable` 不能补足
+evaluated 门槛。当前 opinion 没有可信 horizon，因此只对已经各自满足门槛的
+bucket 做证据强度加权模型平均：
+
+```text
+combined_score =
+    sum(bucket_score * evidence_strength)
+    / sum(evidence_strength)
+performance_factor = exp(ln(1.2) * combined_score)
+effective_weight = opinion.confidence * performance_factor
+```
+
+`performance_factor` 被限制在乘法对称区间 `[1 / 1.2, 1.2]`。没有充足
+bucket、统计读取失败、bucket 损坏、数值非有限或
+`AGENT_SKILL_AUTOWEIGHT=false` 时必须返回中性因子 `1.0`；权重失败不得中断
+分析。运行时不再使用 `BacktestService` 的全局或不可归因 summary 冒充 Skill
+表现。本阶段只读消费已经持久化的 Outcome，不新增 evaluator 的 Pipeline、API
+或定时触发入口。
+
+`avg_directional_return_pct` 当前仍是只读描述指标，不参与权重。只有平均值而
+没有离散度或标准误时，直接加入公式会制造伪精确；后续若要使用收益，必须先
+建立版本化的风险调整收益契约。
+
+Phase 4 不改变 Baseline canonical signal / valid 判定 / 共识门槛 / 阵营语义；
+权重变化只影响 `weighted_score` 与 `confidence`，不影响 `consensus_level`
+判定路径。`AGENT_ARCH=single` 不经过 `SkillAggregator`，保持兼容。
+
+当前 `SkillOpinionWeightService.compute_smoothed_weights()` 是显式调用的辅助 API，
+尚未接入 `SkillAggregator` 的运行时链路。它只接受当前支持的 horizon，按
+`skill_id + horizon` 去重并允许低于 30 条 evaluated 的样本使用 `Beta(6, 6)`
+先验平滑；`unable` 仍按 `unable / (evaluated + observational + unable)` 计入既有
+0.25 惩罚，坏 bucket、统计读取失败或未知 Skill 保持中性 `1.0`。正式运行时仍使用
+上面的 Beta(15, 15) 与 evaluated 门槛契约。
 
 ## 消费面盘点
 
